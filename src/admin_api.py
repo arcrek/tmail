@@ -9,7 +9,9 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import threading
 import time
+from types import SimpleNamespace
 from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response
@@ -391,6 +393,57 @@ def update_settings(
 
 
 _AUTO_SYNC_DEBOUNCE_SECONDS = 60.0
+
+
+def schedule_background_domain_refresh(
+    request: Request,
+    *,
+    settings: dict[str, object] | None = None,
+) -> bool:
+    """Serve warm domain caches immediately and refresh Stalwart asynchronously.
+
+    Returns True if the request can return immediately (fresh within debounce window,
+    refresh already in flight, or background refresh scheduled). Returns False on cold
+    start (no prior auto-sync or empty cache) so the caller performs an initial sync.
+    """
+    app = request.app
+    current_settings = settings if settings is not None else app.state.state_store.get_settings()
+    if not current_settings["auto_sync_domains"]:
+        return True
+    last_sync = getattr(app.state, "_last_auto_sync_time", None)
+    if last_sync is None:
+        return False
+    now = time.monotonic()
+    if now - last_sync < _AUTO_SYNC_DEBOUNCE_SECONDS:
+        return True
+    if not app.state.domain_cache.domains():
+        return False
+    with app.state.admin_lock:
+        last_sync = getattr(app.state, "_last_auto_sync_time", None)
+        if last_sync is None:
+            return False
+        if time.monotonic() - last_sync < _AUTO_SYNC_DEBOUNCE_SECONDS:
+            return True
+        if getattr(app.state, "_auto_sync_in_flight", False):
+            return True
+        app.state._auto_sync_in_flight = True
+
+    def _worker() -> None:
+        try:
+            refresh_domains(SimpleNamespace(app=app), require_auto=True, return_domains=False)
+        except Exception:
+            pass
+        finally:
+            with app.state.admin_lock:
+                app.state._auto_sync_in_flight = False
+
+    try:
+        threading.Thread(target=_worker, name="domain-auto-sync", daemon=True).start()
+    except Exception:
+        with app.state.admin_lock:
+            app.state._auto_sync_in_flight = False
+        return False
+    return True
 
 
 def refresh_domains(

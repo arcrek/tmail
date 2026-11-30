@@ -1075,6 +1075,10 @@ describe('InboxView polling', () => {
 
     expect(container.querySelector('.qr-modal-backdrop')).toBeNull()
     fireEvent.click(container.querySelector('[data-action="qr-code"]')!)
+    await act(async () => {
+      await import('../components/QrCodeModal')
+    })
+    await flushPromises()
     expect(container.querySelector('.qr-modal-backdrop')).not.toBeNull()
     expect(container.querySelector('.qr-address-text')!.textContent).toBe('box@example.com')
 

@@ -699,6 +699,7 @@ describe('address flow', () => {
 
   it('prefers admin exchange without persisting the bearer or CSRF', async () => {
     history.replaceState({}, '', '/box@example.com')
+    localStorage.setItem('tmail.adminHint', '1')
     mocks.adminSession.mockResolvedValue({ csrfToken: 'admin-csrf' })
     mocks.adminMailboxToken.mockResolvedValue({ token: 'admin-secret-bearer', accessKind: 'admin', protected: true })
     mocks.me.mockResolvedValue({ address: 'box@example.com', accessKind: 'admin', protected: true })
@@ -806,6 +807,7 @@ describe('address flow', () => {
 
   it('revokes the parent administrator session on mailbox logout', async () => {
     history.replaceState({}, '', '/box@example.com')
+    localStorage.setItem('tmail.adminHint', '1')
     mocks.adminSession.mockResolvedValue({ csrfToken: 'csrf' })
     mocks.adminMailboxToken.mockResolvedValue({ token: 'admin-bearer', accessKind: 'admin' })
     mocks.me.mockResolvedValue({ address: 'box@example.com', accessKind: 'admin' })

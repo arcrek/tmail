@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, type FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { alpha } from '@mui/material/styles'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
@@ -7,7 +7,7 @@ import Paper from '@mui/material/Paper'
 import Skeleton from '@mui/material/Skeleton'
 import Stack from '@mui/material/Stack'
 import Typography from '@mui/material/Typography'
-import { ApiError, api, streamMessages } from '../api'
+import { ApiError, api, streamMessages, subscribeDomainsFirstPage } from '../api'
 import { copyText } from '../clipboard'
 import { useI18n } from '../i18n'
 import { authorizationFailed, openMailbox } from '../mailbox-access'
@@ -19,12 +19,15 @@ import type { AddressSession, DomainResource, HydraCollection, MessageSummary } 
 import { extractVerificationCode, groupCode } from '../verificationCode'
 import { AppIcon } from './AppIcon'
 import { MessageReader } from './MessageReader'
-import { QrCodeModal } from './QrCodeModal'
+
+const QrCodeModal = lazy(() => import('./QrCodeModal'))
 
 export interface InboxViewProps {
   session: AddressSession
   fetchSeconds: number
   accessToken?: string
+  initialDomains?: DomainResource[]
+  onDomainsLoaded?: (domains: DomainResource[], token: string) => void
   onCreate: (session: AddressSession) => void
   onLogin: (address: string) => void
   onInvalid: () => void
@@ -40,6 +43,8 @@ export function InboxView({
   session,
   fetchSeconds,
   accessToken = '',
+  initialDomains,
+  onDomainsLoaded,
   onCreate,
   onLogin,
   onInvalid,
@@ -62,8 +67,8 @@ export function InboxView({
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>(() =>
     typeof Notification === 'undefined' ? 'denied' : Notification.permission,
   )
-  const [createDomains, setCreateDomains] = useState<DomainResource[]>([])
-  const [createDomain, setCreateDomain] = useState('')
+  const [createDomains, setCreateDomains] = useState<DomainResource[]>(() => initialDomains ?? [])
+  const [createDomain, setCreateDomain] = useState(() => initialDomains?.[0]?.domain ?? '')
   const [createLocalPart, setCreateLocalPart] = useState('')
   const [createLoadingDomains, setCreateLoadingDomains] = useState(false)
   const [createDomainError, setCreateDomainError] = useState('')
@@ -99,6 +104,10 @@ export function InboxView({
   fetchSecondsRef.current = fetchSeconds
   const accessTokenRef = useRef(accessToken)
   accessTokenRef.current = accessToken
+  const initialDomainsRef = useRef(initialDomains)
+  initialDomainsRef.current = initialDomains
+  const onDomainsLoadedRef = useRef(onDomainsLoaded)
+  onDomainsLoadedRef.current = onDomainsLoaded
   const callbacksRef = useRef({ onCreate, onLogin, onInvalid, onManage, onLogout, t, toast })
   callbacksRef.current = { onCreate, onLogin, onInvalid, onManage, onLogout, t, toast }
 
@@ -376,18 +385,31 @@ export function InboxView({
 
   async function loadCreateDomains(): Promise<void> {
     const version = ++createDomainsVersionRef.current
+    const tokenKey = accessTokenRef.current || undefined
+    let renderedFirstPage = false
     setCreateLoadingDomains(true)
     setCreateDomainError('')
+    const unsubscribe = subscribeDomainsFirstPage((listenerToken, first) => {
+      if (version !== createDomainsVersionRef.current || listenerToken !== tokenKey) return
+      const active = first['hydra:member'].filter((domain) => domain.isActive !== false)
+      if (active.length === 0) return
+      renderedFirstPage = true
+      setCreateDomains(active)
+      setCreateDomain((prev) => (prev && active.some((d) => d.domain === prev) ? prev : active[0]?.domain ?? ''))
+      setCreateLoadingDomains(false)
+    })
     try {
-      const response = await api.domains(1, accessTokenRef.current || undefined)
+      const response = await api.domains(1, tokenKey)
       if (version !== createDomainsVersionRef.current) return
       const active = response['hydra:member'].filter((domain) => domain.isActive !== false)
       setCreateDomains(active)
-      setCreateDomain(active[0]?.domain ?? '')
+      setCreateDomain((prev) => (prev && active.some((d) => d.domain === prev) ? prev : active[0]?.domain ?? ''))
+      onDomainsLoadedRef.current?.(active, tokenKey ?? '')
     } catch (cause) {
-      if (version !== createDomainsVersionRef.current) return
+      if (version !== createDomainsVersionRef.current || renderedFirstPage) return
       setCreateDomainError(createFailure(cause))
     } finally {
+      unsubscribe()
       if (version === createDomainsVersionRef.current) setCreateLoadingDomains(false)
     }
   }
@@ -593,6 +615,17 @@ export function InboxView({
 
   // Load receiving domains for the inline create form on mount and accessToken change.
   useEffect(() => {
+    const preloaded = initialDomainsRef.current
+    if (preloaded && preloaded.length > 0) {
+      ++createDomainsVersionRef.current
+      setCreateDomains(preloaded)
+      setCreateDomain((prev) => (prev && preloaded.some((d) => d.domain === prev) ? prev : preloaded[0]?.domain ?? ''))
+      setCreateLoadingDomains(false)
+      setCreateDomainError('')
+      return () => {
+        ++createDomainsVersionRef.current
+      }
+    }
     void loadCreateDomains()
     return () => {
       ++createDomainsVersionRef.current
@@ -1837,7 +1870,9 @@ export function InboxView({
       </Box>
 
       {showQrModal ? (
-        <QrCodeModal address={session.address} onClose={() => setShowQrModal(false)} />
+        <Suspense fallback={null}>
+          <QrCodeModal address={session.address} onClose={() => setShowQrModal(false)} />
+        </Suspense>
       ) : null}
     </Box>
   )

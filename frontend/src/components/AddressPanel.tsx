@@ -4,10 +4,9 @@ import Button from '@mui/material/Button'
 import IconButton from '@mui/material/IconButton'
 import Paper from '@mui/material/Paper'
 import Skeleton from '@mui/material/Skeleton'
-import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 import { alpha } from '@mui/material/styles'
-import { ApiError, api } from '../api'
+import { ApiError, api, subscribeDomainsFirstPage } from '../api'
 import { copyText } from '../clipboard'
 import { translate, useI18n } from '../i18n'
 import { authorizationFailed, openMailbox } from '../mailbox-access'
@@ -20,20 +19,28 @@ import { AppIcon } from './AppIcon'
 
 export interface AddressPanelProps {
   accessToken?: string
+  initialDomains?: DomainResource[]
+  onDomainsLoaded?: (domains: DomainResource[], token: string) => void
   onOpen: (session: AddressSession) => void
   onLogin: (address: string) => void
 }
 
-export function AddressPanel({ accessToken = '', onOpen, onLogin }: AddressPanelProps) {
+export function AddressPanel({
+  accessToken = '',
+  initialDomains,
+  onDomainsLoaded,
+  onOpen,
+  onLogin,
+}: AddressPanelProps) {
   const { t } = useI18n()
   const toast = useToast()
 
-  const [domains, setDomains] = useState<DomainResource[]>([])
-  const [selectedDomain, setSelectedDomain] = useState('')
+  const [domains, setDomains] = useState<DomainResource[]>(() => initialDomains ?? [])
+  const [selectedDomain, setSelectedDomain] = useState(() => initialDomains?.[0]?.domain ?? '')
   const [localPart, setLocalPart] = useState('')
   const [quickEmail, setQuickEmail] = useState('')
   const [mode, setMode] = useState<'new' | 'existing'>('new')
-  const [loadingDomains, setLoadingDomains] = useState(true)
+  const [loadingDomains, setLoadingDomains] = useState(() => !(initialDomains && initialDomains.length > 0))
   const [submitting, setSubmitting] = useState(false)
   const [domainError, setDomainError] = useState('')
   const [copied, setCopied] = useState(false)
@@ -45,8 +52,12 @@ export function AddressPanel({ accessToken = '', onOpen, onLogin }: AddressPanel
   const submittingRef = useRef(false)
   const onOpenRef = useRef(onOpen)
   const onLoginRef = useRef(onLogin)
+  const onDomainsLoadedRef = useRef(onDomainsLoaded)
+  const initialDomainsRef = useRef(initialDomains)
   onOpenRef.current = onOpen
   onLoginRef.current = onLogin
+  onDomainsLoadedRef.current = onDomainsLoaded
+  initialDomainsRef.current = initialDomains
 
   const address =
     localPart && selectedDomain ? `${localPart.trim().toLowerCase()}@${selectedDomain}` : ''
@@ -67,24 +78,51 @@ export function AddressPanel({ accessToken = '', onOpen, onLogin }: AddressPanel
 
   const loadDomains = useCallback(async () => {
     const version = ++domainsVersionRef.current
+    const tokenKey = accessToken || undefined
+    let renderedFirstPage = false
     setLoadingDomains(true)
     setDomainError('')
+    const unsubscribe = subscribeDomainsFirstPage((listenerToken, first) => {
+      if (version !== domainsVersionRef.current || listenerToken !== tokenKey) return
+      const active = first['hydra:member'].filter((domain) => domain.isActive !== false)
+      if (active.length === 0) return
+      renderedFirstPage = true
+      setDomains(active)
+      setSelectedDomain((prev) => (prev && active.some((d) => d.domain === prev) ? prev : active[0]?.domain ?? ''))
+      setLoadingDomains(false)
+    })
     try {
-      const response = await api.domains(1, accessToken || undefined)
+      const response = await api.domains(1, tokenKey)
       if (version !== domainsVersionRef.current) return
       const active = response['hydra:member'].filter((domain) => domain.isActive !== false)
       setDomains(active)
-      setSelectedDomain(active[0]?.domain ?? '')
+      setSelectedDomain((prev) => (prev && active.some((d) => d.domain === prev) ? prev : active[0]?.domain ?? ''))
+      onDomainsLoadedRef.current?.(active, tokenKey ?? '')
     } catch (cause) {
-      if (version !== domainsVersionRef.current) return
+      if (version !== domainsVersionRef.current || renderedFirstPage) return
       setDomainError(cause instanceof ApiError ? cause.message : translate('error.unavailable'))
     } finally {
+      unsubscribe()
       if (version === domainsVersionRef.current) setLoadingDomains(false)
     }
   }, [accessToken])
 
   useEffect(() => {
+    const preloaded = initialDomainsRef.current
+    if (preloaded && preloaded.length > 0) {
+      domainsVersionRef.current += 1
+      setDomains(preloaded)
+      setSelectedDomain((prev) => (prev && preloaded.some((d) => d.domain === prev) ? prev : preloaded[0]?.domain ?? ''))
+      setLoadingDomains(false)
+      setDomainError('')
+      return () => {
+        domainsVersionRef.current += 1
+      }
+    }
     void loadDomains()
+    return () => {
+      domainsVersionRef.current += 1
+    }
   }, [loadDomains])
 
   /** Radio-group keyboard pattern: arrow keys move selection and focus between the two modes. */
@@ -531,28 +569,24 @@ export function AddressPanel({ accessToken = '', onOpen, onLogin }: AddressPanel
                     justifyContent: { xs: 'flex-end', sm: 'flex-start' },
                   }}
                 >
-                  <Tooltip title={t('address.random')}>
-                    <span>
-                      <IconButton
-                        className="icon-button random-button"
-                        type="button"
-                        aria-label={t('address.random')}
-                        title={t('address.random')}
-                        disabled={loadingDomains || !domains.length || submitting}
-                        onClick={() => void randomize()}
-                        sx={(theme) => ({
-                          bgcolor: theme.palette.m3.surfaceContainerHigh,
-                          color: theme.palette.m3.onSurfaceVariant,
-                          '&:hover': {
-                            bgcolor: theme.palette.m3.secondaryContainer,
-                            color: theme.palette.m3.onSecondaryContainer,
-                          },
-                        })}
-                      >
-                        <AppIcon name="shuffle" />
-                      </IconButton>
-                    </span>
-                  </Tooltip>
+                  <IconButton
+                    className="icon-button random-button"
+                    type="button"
+                    aria-label={t('address.random')}
+                    title={t('address.random')}
+                    disabled={loadingDomains || !domains.length || submitting}
+                    onClick={() => void randomize()}
+                    sx={(theme) => ({
+                      bgcolor: theme.palette.m3.surfaceContainerHigh,
+                      color: theme.palette.m3.onSurfaceVariant,
+                      '&:hover': {
+                        bgcolor: theme.palette.m3.secondaryContainer,
+                        color: theme.palette.m3.onSecondaryContainer,
+                      },
+                    })}
+                  >
+                    <AppIcon name="shuffle" />
+                  </IconButton>
                   <Button
                     className="primary-button composer-submit"
                     variant="contained"

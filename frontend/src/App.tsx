@@ -15,24 +15,26 @@ import { clearAccessToken, loadAccessToken, saveAccessToken } from './access'
 import { ApiError, api } from './api'
 import AddressPanel from './components/AddressPanel'
 import AppHeader from './components/AppHeader'
-import InboxView from './components/InboxView'
-import MailboxPasswordDialog from './components/MailboxPasswordDialog'
-import SandboxFrame from './components/SandboxFrame'
 import ToastStack from './components/ToastStack'
 import { setSiteLocale, useI18n } from './i18n'
-import { authorizationFailed, openMailbox, validPassword } from './mailbox-access'
+import { authorizationFailed, clearAdminSessionHint, openMailbox, validPassword } from './mailbox-access'
 import { createTMailTheme, MONO_FONT_FAMILY } from './muiTheme'
 import { parseRoute } from './route'
 import { loadSessions, removeSession, saveSession } from './session'
 import { useTheme } from './theme'
 import { toastActions } from './toast'
-import type { AddressSession, SiteResource } from './types'
+import type { AddressSession, DomainResource, SiteResource } from './types'
 
 const AdminApp = lazy(() => import('./admin/AdminApp'))
 const BulkGenerateView = lazy(() => import('./components/BulkGenerateView'))
 const BulkCodeView = lazy(() => import('./components/BulkCodeView'))
+const InboxView = lazy(() => import('./components/InboxView'))
+const MailboxPasswordDialog = lazy(() => import('./components/MailboxPasswordDialog'))
+const SandboxFrame = lazy(() => import('./components/SandboxFrame'))
 
 type View = 'address' | 'inbox' | 'admin' | 'bulk' | 'bulkCode'
+
+const DOMAINS_CACHE_TTL_MS = 60_000
 
 function ViewFallback() {
   return (
@@ -62,6 +64,11 @@ export function App() {
   const [site, setSite] = useState<SiteResource | null>(null)
   const [loading, setLoading] = useState(initialRoute.name === 'address')
   const [accessToken, setAccessToken] = useState(() => loadAccessToken())
+  const [cachedDomains, setCachedDomains] = useState<{
+    token: string
+    list: DomainResource[]
+    loadedAt: number
+  } | null>(null)
   const [unlocking, setUnlocking] = useState(false)
   const [unlockOpen, setUnlockOpen] = useState(false)
   const [unlockValue, setUnlockValue] = useState('')
@@ -171,6 +178,18 @@ export function App() {
         else originals.favicon.setAttribute('href', originals.faviconHref)
       }
     }
+  }, [])
+
+  const sharedDomains =
+    cachedDomains &&
+    cachedDomains.token === accessToken &&
+    Date.now() - cachedDomains.loadedAt < DOMAINS_CACHE_TTL_MS
+      ? cachedDomains.list
+      : undefined
+
+  const handleDomainsLoaded = useCallback((list: DomainResource[], token: string): void => {
+    if (token !== accessTokenRef.current) return
+    setCachedDomains({ token, list, loadedAt: Date.now() })
   }, [])
 
   const adSlots = useMemo(
@@ -322,6 +341,7 @@ export function App() {
     setLoading(false)
 
     if (route.name === 'admin') {
+      setCachedDomains(null)
       setView('admin')
       return
     }
@@ -375,6 +395,7 @@ export function App() {
       const response = await api.unlock(unlockValue)
       saveAccessToken(response.accessToken)
       accessTokenRef.current = response.accessToken
+      setCachedDomains(null)
       setAccessToken(response.accessToken)
       setUnlockValue('')
       setUnlockOpen(false)
@@ -397,6 +418,7 @@ export function App() {
     }
     clearAccessToken()
     accessTokenRef.current = ''
+    setCachedDomains(null)
     setAccessToken('')
   }, [])
 
@@ -423,6 +445,7 @@ export function App() {
     }
 
     const handleAdminLogout = () => {
+      clearAdminSessionHint()
       if (currentRef.current?.accessKind === 'admin') invalidateMailbox()
     }
 
@@ -473,13 +496,15 @@ export function App() {
         </a>
 
         {site?.headerHtml ? (
-          <SandboxFrame
-            className="site-content-frame site-header-frame"
-            html={site.headerHtml}
-            css={site.contentCss}
-            mode="content"
-            title={t('app.header')}
-          />
+          <Suspense fallback={null}>
+            <SandboxFrame
+              className="site-content-frame site-header-frame"
+              html={site.headerHtml}
+              css={site.contentCss}
+              mode="content"
+              title={t('app.header')}
+            />
+          </Suspense>
         ) : null}
 
         {view !== 'admin' ? (
@@ -514,21 +539,26 @@ export function App() {
             flexDirection: 'column',
           }}
         >
-          {adSlots.map(([name, html]) => (
-            <SandboxFrame
-              key={name}
-              className="site-content-frame ad-frame"
-              html={html}
-              css={site?.contentCss}
-              mode="content"
-              title={t('app.content', { name })}
-            />
-          ))}
+          {adSlots.length > 0 ? (
+            <Suspense fallback={null}>
+              {adSlots.map(([name, html]) => (
+                <SandboxFrame
+                  key={name}
+                  className="site-content-frame ad-frame"
+                  html={html}
+                  css={site?.contentCss}
+                  mode="content"
+                  title={t('app.content', { name })}
+                />
+              ))}
+            </Suspense>
+          ) : null}
 
           {view === 'admin' ? (
             <Suspense fallback={<ViewFallback />}>
               <AdminApp
                 onSiteUpdated={(updated) => {
+                  setCachedDomains(null)
                   setSite((prev) =>
                     prev
                       ? { ...prev, ...updated }
@@ -565,19 +595,23 @@ export function App() {
               }}
             >
               {view === 'inbox' && current ? (
-                <InboxView
-                  session={current}
-                  accessToken={accessToken}
-                  fetchSeconds={site?.fetchSeconds ?? 5}
-                  onCreate={openCreatedInbox}
-                  onLogin={promptMailbox}
-                  onInvalid={() => invalidateMailbox(Boolean(passwordSessionRef.current))}
-                  onManage={() => {
-                    passwordSessionRef.current = current
-                    setPasswordSession(current)
-                  }}
-                  onLogout={logoutMailbox}
-                />
+                <Suspense fallback={<ViewFallback />}>
+                  <InboxView
+                    session={current}
+                    accessToken={accessToken}
+                    initialDomains={sharedDomains}
+                    onDomainsLoaded={handleDomainsLoaded}
+                    fetchSeconds={site?.fetchSeconds ?? 5}
+                    onCreate={openCreatedInbox}
+                    onLogin={promptMailbox}
+                    onInvalid={() => invalidateMailbox(Boolean(passwordSessionRef.current))}
+                    onManage={() => {
+                      passwordSessionRef.current = current
+                      setPasswordSession(current)
+                    }}
+                    onLogout={logoutMailbox}
+                  />
+                </Suspense>
               ) : view === 'bulk' ? (
                 <Suspense fallback={<ViewFallback />}>
                   <BulkGenerateView accessToken={accessToken} />
@@ -742,7 +776,13 @@ export function App() {
                   </Stack>
                 </Paper>
               ) : (
-                <AddressPanel accessToken={accessToken} onOpen={openCreatedInbox} onLogin={promptMailbox} />
+                <AddressPanel
+                  accessToken={accessToken}
+                  initialDomains={sharedDomains}
+                  onDomainsLoaded={handleDomainsLoaded}
+                  onOpen={openCreatedInbox}
+                  onLogin={promptMailbox}
+                />
               )}
             </Box>
           )}
@@ -804,26 +844,30 @@ export function App() {
         ) : null}
 
         {site?.footerHtml ? (
-          <SandboxFrame
-            className="site-content-frame site-footer-frame"
-            html={site.footerHtml}
-            css={site.contentCss}
-            mode="content"
-            title={t('app.footer')}
-          />
+          <Suspense fallback={null}>
+            <SandboxFrame
+              className="site-content-frame site-footer-frame"
+              html={site.footerHtml}
+              css={site.contentCss}
+              mode="content"
+              title={t('app.footer')}
+            />
+          </Suspense>
         ) : null}
 
         {passwordSession ? (
-          <MailboxPasswordDialog
-            session={passwordSession}
-            onClose={() => {
-              passwordSessionRef.current = null
-              setPasswordSession(null)
-            }}
-            onUpdated={updatePassword}
-            onInvalid={() => invalidateMailbox(false)}
-            onReplacing={() => invalidateMailbox(true)}
-          />
+          <Suspense fallback={null}>
+            <MailboxPasswordDialog
+              session={passwordSession}
+              onClose={() => {
+                passwordSessionRef.current = null
+                setPasswordSession(null)
+              }}
+              onUpdated={updatePassword}
+              onInvalid={() => invalidateMailbox(false)}
+              onReplacing={() => invalidateMailbox(true)}
+            />
+          </Suspense>
         ) : null}
 
         <ToastStack />

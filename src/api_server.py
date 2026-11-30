@@ -43,7 +43,12 @@ from src.api_auth import (
     mailbox_operation,
     normalize_address,
 )
-from src.admin_api import _rebuild_jmap_if_stale, refresh_domains, router as admin_router
+from src.admin_api import (
+    _rebuild_jmap_if_stale,
+    refresh_domains,
+    router as admin_router,
+    schedule_background_domain_refresh,
+)
 from src.api_models import (
     AccountResource,
     AddressRequest,
@@ -353,10 +358,16 @@ def current_domains(
 
 
 def _address(
-    request: Request, value: str, config: Config | None = None, elevated: bool = False
+    request: Request,
+    value: str,
+    config: Config | None = None,
+    elevated: bool = False,
+    *,
+    settings: dict[str, object] | None = None,
 ) -> str:
-    domains = current_domains(request, config, elevated=elevated)
-    settings = request.app.state.state_store.get_settings()
+    if settings is None:
+        settings = request.app.state.state_store.get_settings()
+    domains = current_domains(request, config, elevated=elevated, settings=settings)
     try:
         raw_domain = value.rsplit("@", 1)[1] if value.count("@") == 1 else ""
         raw_domain = _domain(raw_domain)
@@ -367,18 +378,20 @@ def _address(
         missing = False
     if missing and settings["auto_sync_domains"]:
         try:
-            refresh_domains(request, require_auto=True)
+            refresh_domains(request, require_auto=True, settings=settings, return_domains=False)
         except Exception:
             pass
-        domains = current_domains(request, config, elevated=elevated)
+        domains = current_domains(request, config, elevated=elevated, settings=settings)
     return normalize_address(value, domains, settings)
 
 
 def _resolve_mailbox_access(request: Request, token: str) -> dict:
     try:
         access = request.app.state.mailbox_auth.resolve(token)
-        access["address"] = _address(request, access["address"], elevated=access["elevated"])
+        settings = request.app.state.state_store.get_settings()
+        access["address"] = _address(request, access["address"], elevated=access["elevated"], settings=settings)
         access["token"] = token
+        access["_settings"] = settings
         return access
     except (AddressValidationError, ValueError):
         raise HTTPException(401, {"code": "invalid_token", "description": "Invalid bearer token"}) from None
@@ -399,6 +412,13 @@ def bearer_elevated(access: dict = Depends(mailbox_access)) -> bool:
 
 
 def mailbox_metadata(request: Request, address: str, access: dict | None = None) -> dict:
+    if access is not None and "protected" in access and "protected_until" in access:
+        return {
+            "protected": bool(access["protected"]),
+            "protectedUntil": access["protected_until"],
+            "accessKind": access["kind"],
+            "sessionExpiresAt": access["expires_at"],
+        }
     security = request.app.state.state_store.mailbox_security(address)
     return {
         "protected": security["password_hash"] is not None,
@@ -753,13 +773,14 @@ def register_public_routes(app: FastAPI) -> None:
     ):
         settings = request.app.state.state_store.get_settings()
         if settings["auto_sync_domains"]:
-            last_sync_before = getattr(request.app.state, "_last_auto_sync_time", None)
-            try:
-                refresh_domains(request, require_auto=True, settings=settings, return_domains=False)
-            except Exception:
-                pass
-            if getattr(request.app.state, "_last_auto_sync_time", None) != last_sync_before:
-                settings = None
+            if not schedule_background_domain_refresh(request, settings=settings):
+                last_sync_before = getattr(request.app.state, "_last_auto_sync_time", None)
+                try:
+                    refresh_domains(request, require_auto=True, settings=settings, return_domains=False)
+                except Exception:
+                    pass
+                if getattr(request.app.state, "_last_auto_sync_time", None) != last_sync_before:
+                    settings = None
         all_domains = current_domains(request, elevated=elevated, settings=settings)
         total = len(all_domains)
         view, search = _collection_metadata("/domains", page, total, 100)
@@ -899,11 +920,12 @@ def register_public_routes(app: FastAPI) -> None:
         responses=_ERROR_RESPONSES,
     )
     def messages(
-        request: Request, page: int = Query(1, ge=1), address: str = Depends(bearer_address),
-        elevated: bool = Depends(bearer_elevated),
+        request: Request, page: int = Query(1, ge=1), access: dict = Depends(mailbox_access),
     ):
+        address = access["address"]
+        elevated = access["elevated"]
         config, jmap = mail_runtime(request)
-        settings = request.app.state.state_store.get_settings()
+        settings = access.get("_settings") or request.app.state.state_store.get_settings()
         limit = int(settings["message_limit"])
         account_id = mail_account_id(config, jmap)
         total, values = jmap.list_messages(account_id, address, limit, (page - 1) * limit)
@@ -924,7 +946,7 @@ def register_public_routes(app: FastAPI) -> None:
     @app.get("/messages/stream", responses=_ERROR_RESPONSES)
     async def messages_stream(request: Request, access: dict = Depends(mailbox_access)):
         config, jmap = await run_in_threadpool(mail_runtime, request)
-        settings = await run_in_threadpool(request.app.state.state_store.get_settings)
+        settings = access.get("_settings") or await run_in_threadpool(request.app.state.state_store.get_settings)
         interval = int(settings["fetch_seconds"])
 
         def poll():
@@ -1012,12 +1034,13 @@ def register_public_routes(app: FastAPI) -> None:
 
     @app.get("/messages/{message_id}", response_model=MessageResource, responses=_ERROR_RESPONSES)
     def message(
-        message_id: str, request: Request, address: str = Depends(bearer_address),
-        elevated: bool = Depends(bearer_elevated),
+        message_id: str, request: Request, access: dict = Depends(mailbox_access),
     ):
+        address = access["address"]
+        elevated = access["elevated"]
         config, jmap = mail_runtime(request)
         account_id, value = message_for_address(request, address, message_id, config, jmap, elevated=elevated)
-        settings = request.app.state.state_store.get_settings()
+        settings = access.get("_settings") or request.app.state.state_store.get_settings()
         blocked = {_safe_domain(item) for item in settings["blocked_sender_domains"]}
         return _message(value, account_id, blocked)
 
