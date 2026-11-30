@@ -699,6 +699,65 @@ describe('InboxView polling', () => {
     expect(container.textContent).not.toMatch(/Sent|Contacts|Addresses/)
   })
 
+  it('bounds the message list pane with internal scrolling and resets scroll on search, page, and session changes', async () => {
+    mocks.messages
+      .mockResolvedValueOnce(collection(['one', 'two'], { next: true }))
+      .mockResolvedValueOnce(collection(['one', 'two'], { next: true }))
+      .mockResolvedValueOnce(collection(['three'], { page: 2, previous: true }))
+      .mockResolvedValueOnce(collection(['other']))
+    const { container, rerenderInbox } = renderInbox({
+      session: { address: 'old@example.com', token: 'old-token' },
+      fetchSeconds: 30,
+    })
+    await flushPromises()
+
+    const listPane = container.querySelector('.message-list') as HTMLElement
+    const rowsEl = container.querySelector('.message-rows') as HTMLElement
+    const paginationEl = container.querySelector('.pagination') as HTMLElement
+    expect(getComputedStyle(listPane).display).toBe('flex')
+    expect(getComputedStyle(listPane).flexDirection).toBe('column')
+    expect(getComputedStyle(rowsEl).overflowY).toBe('auto')
+    expect(getComputedStyle(rowsEl).overscrollBehavior).not.toBe('contain')
+    expect(getComputedStyle(rowsEl).minHeight).toMatch(/^0(px)?$/)
+    expect(getComputedStyle(paginationEl).flexShrink).toBe('0')
+
+    // Opening a message renders a keyboard-scrollable reader container inside the bounded pane.
+    fireEvent.click(container.querySelector('.message-row')!)
+    await flushPromises()
+    const readerScroll = container.querySelector('.reader-scroll') as HTMLElement
+    expect(readerScroll).not.toBeNull()
+    expect(readerScroll.getAttribute('tabindex')).toBe('0')
+    expect(getComputedStyle(readerScroll).overflowY).toBe('auto')
+    expect(getComputedStyle(readerScroll).overscrollBehavior).not.toBe('contain')
+    fireEvent.click(container.querySelector('[data-action="close"]')!)
+    await flushPromises()
+
+    // Background refresh must preserve the user's current scroll position.
+    rowsEl.scrollTop = 240
+    fireEvent.click(container.querySelector('[data-action="refresh"]')!)
+    await flushPromises()
+    expect((container.querySelector('.message-rows') as HTMLElement).scrollTop).toBe(240)
+
+    // Filtering by search resets scroll back to top.
+    fireEvent.change(container.querySelector('[type="search"]')!, { target: { value: 'one' } })
+    await flushPromises()
+    expect((container.querySelector('.message-rows') as HTMLElement).scrollTop).toBe(0)
+
+    // Navigating to another page resets scroll back to top.
+    fireEvent.change(container.querySelector('[type="search"]')!, { target: { value: '' } })
+    await flushPromises()
+    ;(container.querySelector('.message-rows') as HTMLElement).scrollTop = 180
+    fireEvent.click(container.querySelector('.pagination button:last-child')!)
+    await flushPromises()
+    expect((container.querySelector('.message-rows') as HTMLElement).scrollTop).toBe(0)
+
+    // Switching mailbox session resets scroll back to top.
+    ;(container.querySelector('.message-rows') as HTMLElement).scrollTop = 120
+    rerenderInbox({ session: { address: 'new@example.com', token: 'new-token' } })
+    await flushPromises()
+    expect((container.querySelector('.message-rows') as HTMLElement).scrollTop).toBe(0)
+  })
+
   it('copies the inbox address and shows a success toast', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })

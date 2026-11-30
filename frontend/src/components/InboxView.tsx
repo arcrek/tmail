@@ -74,6 +74,7 @@ export function InboxView({
   const [accessInvalid, setAccessInvalid] = useState(false)
 
   const listHeadingRef = useRef<HTMLHeadingElement | null>(null)
+  const messageRowsRef = useRef<HTMLUListElement | null>(null)
   const mailToastsRef = useRef<Set<number>>(new Set())
   const intervalRef = useRef<number | undefined>(undefined)
   const countdownIntervalRef = useRef<number | undefined>(undefined)
@@ -456,12 +457,17 @@ export function InboxView({
     setSoundEnabled(!soundOn)
   }
 
+  function resetListScroll(): void {
+    if (messageRowsRef.current) messageRowsRef.current.scrollTop = 0
+  }
+
   function changePage(next: number): void {
     pageRef.current = next
     setPage(next)
     setSelectedId(null)
     setQuery('')
     setLoading(true)
+    resetListScroll()
     restartRefresh()
   }
 
@@ -538,6 +544,7 @@ export function InboxView({
     codeFetchesRef.current = new Map()
     streamControllerRef.current?.abort()
     streamControllerRef.current = undefined
+    resetListScroll()
 
     void refresh()
     startStream()
@@ -552,6 +559,11 @@ export function InboxView({
       stopPolling()
     }
   }, [session.address, session.token])
+
+  // Reset list scroll position when search filter or page changes (without jumping on background polls).
+  useEffect(() => {
+    resetListScroll()
+  }, [query, page])
 
   // Visibility change listener for pausing/resuming fallback polling.
   useEffect(() => {
@@ -1283,12 +1295,18 @@ export function InboxView({
         ) : null}
       </Box>
 
+      {/* Vertical chrome budgets keep the split panes inside one viewport without locking outer
+          page scroll when extra chrome (inline create form, ads, custom header/footer) is present:
+          desktop 17rem (header + page py + single-row top bar + gap + footer),
+          tablet 25.25rem (stacked hero + latest code + footer),
+          mobile 25.5rem (stacked hero + latest code + 5rem fixed bottom toolbar). */}
       <Box
         className="inbox-panes"
         sx={{
+          '--inbox-pane-height': 'max(24rem, calc(100dvh - 17rem))',
           display: 'grid',
           gridTemplateColumns: 'minmax(20rem, 27.5rem) minmax(0, 1fr)',
-          alignItems: 'start',
+          alignItems: 'stretch',
           gap: 1.5,
           minWidth: 0,
           '@media (max-width: 952px)': {
@@ -1301,25 +1319,36 @@ export function InboxView({
           className="panel message-list"
           aria-label={t('inbox.messages')}
           sx={(theme) => ({
+            display: 'flex',
+            flexDirection: 'column',
+            height: 'var(--inbox-pane-height)',
+            maxHeight: 'var(--inbox-pane-height)',
             borderRadius: '28px',
             bgcolor: theme.palette.m3.surfaceContainerLow,
             color: theme.palette.m3.onSurface,
             minWidth: 0,
             overflow: 'hidden',
             '@media (max-width: 952px)': {
-              display: selectedId ? 'none' : undefined,
+              display: selectedId ? 'none' : 'flex',
+              height: 'auto',
+              maxHeight: 'max(22rem, calc(100dvh - 25.25rem))',
+            },
+            '@media (max-width: 640px)': {
+              maxHeight: 'max(20rem, calc(100dvh - 25.5rem - env(safe-area-inset-bottom)))',
             },
           })}
         >
           <Box
             className="list-heading"
-            sx={{
+            sx={(theme) => ({
+              flexShrink: 0,
               display: 'grid',
               gridTemplateColumns: 'minmax(0, 1fr)',
               gap: 1.5,
               p: 2,
-              pb: 1,
-            }}
+              pb: 1.5,
+              borderBottom: `1px solid ${alpha(theme.palette.m3.outlineVariant, 0.45)}`,
+            })}
           >
             <Box className="field" sx={{ width: '100%', minWidth: 0 }}>
               <label className="sr-only" htmlFor="message-search">
@@ -1402,16 +1431,30 @@ export function InboxView({
           </Box>
 
           {loading ? (
-            <Stack className="message-list-state" aria-live="polite" spacing={1.25} sx={{ p: 2 }}>
-              <Skeleton variant="rounded" height={64} sx={{ borderRadius: '20px' }} />
-              <Skeleton variant="rounded" height={64} sx={{ borderRadius: '20px' }} />
-              <Skeleton variant="rounded" height={64} sx={{ borderRadius: '20px' }} />
+            <Stack
+              className="message-list-state"
+              aria-live="polite"
+              spacing={1.25}
+              sx={{ p: 2, flex: '1 1 auto', minHeight: 0, overflow: 'hidden' }}
+            >
+              <Skeleton variant="rounded" height={64} sx={{ borderRadius: '20px', flexShrink: 0 }} />
+              <Skeleton variant="rounded" height={64} sx={{ borderRadius: '20px', flexShrink: 0 }} />
+              <Skeleton variant="rounded" height={64} sx={{ borderRadius: '20px', flexShrink: 0 }} />
               <span className="sr-only">{t('inbox.loading')}</span>
             </Stack>
           ) : error && !collection ? (
             <Box
               className="message-list-state"
-              sx={{ display: 'grid', gap: 1, justifyItems: 'start', p: 3 }}
+              sx={{
+                display: 'grid',
+                gap: 1,
+                justifyItems: 'start',
+                alignContent: 'center',
+                flex: '1 1 auto',
+                minHeight: 0,
+                overflowY: 'auto',
+                p: 3,
+              }}
             >
               <Typography component="h3" variant="subtitle1" sx={{ fontWeight: 500, m: 0 }}>
                 {t('inbox.unavailable')}
@@ -1432,7 +1475,18 @@ export function InboxView({
               </Button>
             </Box>
           ) : query && pageMessages.length > 0 && !messages.length ? (
-            <Box className="message-list-state" sx={{ p: 3, textAlign: 'center' }}>
+            <Box
+              className="message-list-state"
+              sx={{
+                p: 3,
+                textAlign: 'center',
+                display: 'grid',
+                alignContent: 'center',
+                flex: '1 1 auto',
+                minHeight: 0,
+                overflowY: 'auto',
+              }}
+            >
               <Typography
                 component="h3"
                 variant="subtitle2"
@@ -1442,7 +1496,19 @@ export function InboxView({
               </Typography>
             </Box>
           ) : !messages.length ? (
-            <Box className="message-list-state" sx={{ p: 3, textAlign: 'center', display: 'grid', gap: 0.75 }}>
+            <Box
+              className="message-list-state"
+              sx={{
+                p: 3,
+                textAlign: 'center',
+                display: 'grid',
+                alignContent: 'center',
+                flex: '1 1 auto',
+                minHeight: 0,
+                overflowY: 'auto',
+                gap: 0.75,
+              }}
+            >
               <Typography component="h3" variant="subtitle1" sx={{ fontWeight: 500, m: 0 }}>
                 {t('inbox.waiting')}
               </Typography>
@@ -1460,7 +1526,7 @@ export function InboxView({
                   className="list-error"
                   role="alert"
                   variant="body2"
-                  sx={(theme) => ({ color: theme.palette.error.main, px: 2.5, py: 1, m: 0 })}
+                  sx={(theme) => ({ color: theme.palette.error.main, px: 2.5, py: 1, m: 0, flexShrink: 0 })}
                 >
                   {error}
                 </Typography>
@@ -1468,15 +1534,23 @@ export function InboxView({
 
               <Box
                 component="ul"
+                ref={messageRowsRef}
                 className="message-rows"
-                sx={{
+                sx={(theme) => ({
                   listStyle: 'none',
                   m: 0,
                   p: 1,
-                  pt: 0,
                   display: 'grid',
+                  flex: '1 1 auto',
+                  minHeight: 0,
+                  alignContent: 'start',
+                  gridAutoRows: 'max-content',
+                  overflowY: 'auto',
+                  scrollPaddingBlock: '8px',
+                  scrollbarWidth: 'thin',
+                  scrollbarColor: `${theme.palette.m3.outlineVariant} transparent`,
                   gap: 0.25,
-                }}
+                })}
               >
                 {messages.map((item) => {
                   const isSelected = item.id === selectedId
@@ -1690,13 +1764,14 @@ export function InboxView({
               className="pagination"
               aria-label={t('inbox.pages')}
               sx={(theme) => ({
+                flexShrink: 0,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: 1,
                 px: 2,
                 py: 1.5,
-                borderTop: `1px solid ${theme.palette.m3.outlineVariant}`,
+                borderTop: `1px solid ${alpha(theme.palette.m3.outlineVariant, 0.45)}`,
               })}
             >
               <Button
@@ -1746,7 +1821,7 @@ export function InboxView({
             aria-hidden="true"
             sx={(theme) => ({
               display: 'grid',
-              minHeight: '24rem',
+              minHeight: 'var(--inbox-pane-height, 24rem)',
               placeItems: 'center',
               borderRadius: '28px',
               bgcolor: theme.palette.m3.surfaceContainerLow,

@@ -302,13 +302,45 @@ export function MessageReader({
         borderRadius: '28px',
         bgcolor: theme.palette.m3.surfaceContainerLow,
         color: theme.palette.m3.onSurface,
-        p: { xs: 2, sm: 3, md: 3.5 },
         minWidth: 0,
-        display: 'grid',
-        gap: 2,
+        display: 'flex',
+        flexDirection: 'column',
+        height: 'var(--inbox-pane-height, auto)',
+        maxHeight: 'var(--inbox-pane-height, none)',
+        overflow: 'hidden',
+        '@media (max-width: 952px)': {
+          height: 'auto',
+          maxHeight: 'none',
+          overflow: 'visible',
+        },
       })}
     >
-      <Button
+      <Box
+        className="reader-scroll"
+        tabIndex={0}
+        role="region"
+        aria-label={t('app.messageContent')}
+        sx={(theme) => ({
+          display: 'flex',
+          flexDirection: 'column',
+          flex: '1 1 auto',
+          minHeight: 0,
+          gap: 2,
+          p: { xs: 2, sm: 3, md: 3.5 },
+          overflowX: 'hidden',
+          overflowY: 'auto',
+          scrollbarWidth: 'thin',
+          scrollbarColor: `${theme.palette.m3.outlineVariant} transparent`,
+          '&:focus-visible': {
+            outline: `2px solid ${theme.palette.primary.main}`,
+            outlineOffset: -2,
+          },
+          '@media (max-width: 952px)': {
+            overflow: 'visible',
+          },
+        })}
+      >
+        <Button
         ref={backButtonRef}
         className="reader-back secondary-button"
         variant="outlined"
@@ -316,7 +348,7 @@ export function MessageReader({
         data-action="close"
         startIcon={<AppIcon name="arrow-left" />}
         onClick={() => onBack?.()}
-        sx={{ justifySelf: 'start' }}
+        sx={{ alignSelf: 'flex-start', flexShrink: 0 }}
       >
         {t('reader.back')}
       </Button>
@@ -351,6 +383,7 @@ export function MessageReader({
             component="header"
             className="reader-header"
             sx={{
+              flexShrink: 0,
               display: 'flex',
               flexWrap: 'wrap',
               alignItems: 'flex-start',
@@ -429,6 +462,7 @@ export function MessageReader({
             component="dl"
             className="message-meta"
             sx={(theme) => ({
+              flexShrink: 0,
               display: 'grid',
               gap: 0.5,
               m: 0,
@@ -485,7 +519,10 @@ export function MessageReader({
             </Typography>
           ) : null}
 
-          <Box className="reader-content-grid" sx={{ display: 'grid', gap: 2, minWidth: 0 }}>
+          <Box
+            className="reader-content-grid"
+            sx={{ display: 'flex', flexDirection: 'column', flex: '1 0 auto', gap: 2, minWidth: 0 }}
+          >
             {verificationCode ? (
               <Box
                 component="aside"
@@ -554,7 +591,21 @@ export function MessageReader({
               </Box>
             ) : null}
 
-            <Box className="reader-body" sx={{ display: 'grid', gap: 1.5, minWidth: 0 }}>
+            <Box
+              className="reader-body"
+              sx={{
+                display: 'flex',
+                flexDirection: 'column',
+                flex: '1 0 auto',
+                gap: 1.5,
+                minWidth: 0,
+                '& > .sandbox-frame': {
+                  boxSizing: 'border-box',
+                  flex: '1 0 auto',
+                  minHeight: '22rem',
+                },
+              }}
+            >
               {message.html.length > 0 && message.text ? (
                 <Box
                   className="body-switcher"
@@ -562,7 +613,7 @@ export function MessageReader({
                   aria-label={t('reader.format')}
                   sx={(theme) => ({
                     display: 'inline-flex',
-                    justifySelf: 'start',
+                    alignSelf: 'flex-start',
                     p: 0.5,
                     borderRadius: '9999px',
                     bgcolor: theme.palette.m3.surfaceContainerHigh,
@@ -617,7 +668,8 @@ export function MessageReader({
                   component="pre"
                   className="plain-message"
                   sx={(theme) => ({
-                    minHeight: '18rem',
+                    flex: '1 0 auto',
+                    minHeight: '14rem',
                     m: 0,
                     p: 2,
                     borderRadius: '16px',
@@ -643,7 +695,7 @@ export function MessageReader({
               component="section"
               className="attachments"
               aria-labelledby="attachments-title"
-              sx={{ display: 'grid', gap: 1, minWidth: 0 }}
+              sx={{ flexShrink: 0, display: 'grid', gap: 1, minWidth: 0 }}
             >
               <Typography
                 id="attachments-title"
@@ -724,6 +776,7 @@ export function MessageReader({
           ) : null}
         </>
       ) : null}
+      </Box>
     </Paper>
   )
 }

@@ -561,7 +561,7 @@ export function App() {
                 maxWidth: view === 'inbox' ? 1400 : 1120,
                 mx: 'auto',
                 px: { xs: 1.5, sm: 2, md: 3 },
-                py: { xs: 2, md: 3 },
+                py: view === 'inbox' ? { xs: 1.5, md: 2 } : { xs: 2, md: 3 },
               }}
             >
               {view === 'inbox' && current ? (
