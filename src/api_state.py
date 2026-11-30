@@ -199,6 +199,19 @@ class StateStore:
         return security
 
     def mailbox_security(self, address: str) -> dict:
+        now = self.clock()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM mailbox_security WHERE address = ?", (address,)
+            ).fetchone()
+            if row is None:
+                return {"address": address, "password_hash": None, "generation": 0,
+                        "protected_until": None}
+            security = dict(row)
+            if security["protected_until"] is None or datetime.fromisoformat(
+                security["protected_until"]
+            ) > now:
+                return security
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             return self._mailbox(conn, address, self.clock())
@@ -296,6 +309,53 @@ class StateStore:
             )
 
     def mailbox_session(self, token_hash: str) -> dict | None:
+        now = self.clock()
+        now_iso = now.isoformat()
+        with self._connect() as conn:
+            has_expired = conn.execute(
+                "SELECT 1 FROM mailbox_sessions WHERE expires_at<=? LIMIT 1", (now_iso,)
+            ).fetchone() is not None
+            if not has_expired:
+                row = conn.execute(
+                    "SELECT * FROM mailbox_sessions WHERE token_hash=?", (token_hash,)
+                ).fetchone()
+                if row is None:
+                    return None
+                session = dict(row)
+                sec_row = conn.execute(
+                    "SELECT * FROM mailbox_security WHERE address = ?", (session["address"],)
+                ).fetchone()
+                needs_expiry_write = (
+                    sec_row is not None
+                    and sec_row["protected_until"] is not None
+                    and datetime.fromisoformat(sec_row["protected_until"]) <= now
+                )
+                if not needs_expiry_write:
+                    current = (
+                        dict(sec_row)
+                        if sec_row is not None
+                        else {
+                            "address": session["address"],
+                            "password_hash": None,
+                            "generation": 0,
+                            "protected_until": None,
+                        }
+                    )
+                    if (session["generation"] != current["generation"] or
+                            datetime.fromisoformat(session["expires_at"]) <= now):
+                        return None
+                    if session["admin_session_hash"] is not None:
+                        try:
+                            self._parent(conn, session["admin_session_hash"], now)
+                        except ValueError:
+                            return None
+                    elif current["password_hash"] is None:
+                        return None
+                    return {
+                        **session,
+                        "protected": current["password_hash"] is not None,
+                        "protected_until": current["protected_until"],
+                    }
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             now = self.clock()
@@ -321,7 +381,11 @@ class StateStore:
                     return None
             elif current["password_hash"] is None:
                 return None
-            return session
+            return {
+                **session,
+                "protected": current["password_hash"] is not None,
+                "protected_until": current["protected_until"],
+            }
 
     def delete_mailbox_session(self, token_hash: str) -> None:
         with self._connect() as conn:
@@ -359,19 +423,24 @@ class StateStore:
             )
 
     def get_admin_session(self, token_hash: str, now: datetime) -> dict[str, object] | None:
+        now_iso = now.isoformat()
         with self._connect() as conn:
-            conn.execute(
-                "DELETE FROM admin_sessions WHERE token_hash IN "
-                "(SELECT token_hash FROM admin_sessions WHERE expires_at <= ? "
-                "ORDER BY expires_at LIMIT 100)",
-                (now.isoformat(),),
-            )
+            if conn.execute(
+                "SELECT 1 FROM admin_sessions WHERE expires_at <= ? LIMIT 1", (now_iso,)
+            ).fetchone() is not None:
+                conn.execute(
+                    "DELETE FROM admin_sessions WHERE token_hash IN "
+                    "(SELECT token_hash FROM admin_sessions WHERE expires_at <= ? "
+                    "ORDER BY expires_at LIMIT 100)",
+                    (now_iso,),
+                )
             row = conn.execute(
                 "SELECT token_hash, csrf_token, expires_at FROM admin_sessions WHERE token_hash = ?",
                 (token_hash,),
             ).fetchone()
             if row is None or datetime.fromisoformat(row["expires_at"]) <= now:
-                conn.execute("DELETE FROM admin_sessions WHERE token_hash = ?", (token_hash,))
+                if row is not None:
+                    conn.execute("DELETE FROM admin_sessions WHERE token_hash = ?", (token_hash,))
                 return None
             return dict(row)
 
@@ -414,18 +483,23 @@ class StateStore:
             )
 
     def get_access_session(self, token_hash: str, now: datetime) -> bool:
+        now_iso = now.isoformat()
         with self._connect() as conn:
-            conn.execute(
-                "DELETE FROM access_sessions WHERE token_hash IN "
-                "(SELECT token_hash FROM access_sessions WHERE expires_at <= ? "
-                "ORDER BY expires_at LIMIT 100)",
-                (now.isoformat(),),
-            )
+            if conn.execute(
+                "SELECT 1 FROM access_sessions WHERE expires_at <= ? LIMIT 1", (now_iso,)
+            ).fetchone() is not None:
+                conn.execute(
+                    "DELETE FROM access_sessions WHERE token_hash IN "
+                    "(SELECT token_hash FROM access_sessions WHERE expires_at <= ? "
+                    "ORDER BY expires_at LIMIT 100)",
+                    (now_iso,),
+                )
             row = conn.execute(
                 "SELECT expires_at FROM access_sessions WHERE token_hash = ?", (token_hash,)
             ).fetchone()
             if row is None or datetime.fromisoformat(row["expires_at"]) <= now:
-                conn.execute("DELETE FROM access_sessions WHERE token_hash = ?", (token_hash,))
+                if row is not None:
+                    conn.execute("DELETE FROM access_sessions WHERE token_hash = ?", (token_hash,))
                 return False
             return True
 

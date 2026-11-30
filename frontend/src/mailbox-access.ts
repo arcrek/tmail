@@ -15,13 +15,50 @@ export function mailboxSession(address: string, response: TokenResponse): Addres
   return { address, token, protected: protectedMailbox, protectedUntil, accessKind, sessionExpiresAt }
 }
 
-export async function openMailbox(address: string, accessToken?: string, password?: string): Promise<AddressSession> {
+export const ADMIN_HINT_KEY = 'tmail.adminHint'
+
+export function hasAdminSessionHint(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(ADMIN_HINT_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function setAdminSessionHint(): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(ADMIN_HINT_KEY, '1')
+  } catch {
+    // Storage may be unavailable in restricted contexts.
+  }
+}
+
+export function clearAdminSessionHint(): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(ADMIN_HINT_KEY)
+  } catch {
+    // Storage may be unavailable in restricted contexts.
+  }
+}
+
+async function tryAdminExchange(address: string): Promise<AddressSession | null> {
   try {
     const { csrfToken } = await api.admin.session()
+    setAdminSessionHint()
     const response = await api.admin.mailboxToken(address, csrfToken)
     return { ...mailboxSession(address, response), accessKind: 'admin', csrf: csrfToken }
   } catch (cause) {
     if (!authorizationFailed(cause)) throw cause
+    clearAdminSessionHint()
+    return null
+  }
+}
+
+export async function openMailbox(address: string, accessToken?: string, password?: string): Promise<AddressSession> {
+  const adminHint = hasAdminSessionHint()
+  if (adminHint) {
+    const adminSession = await tryAdminExchange(address)
+    if (adminSession) return adminSession
   }
   if (password === undefined) {
     const saved = loadSessions().find((session) => session.address === address)
@@ -37,8 +74,16 @@ export async function openMailbox(address: string, accessToken?: string, passwor
       }
     }
   }
-  const response = password === undefined
-    ? await api.token(address, accessToken)
-    : await api.token(address, accessToken, password)
-  return mailboxSession(address, response)
+  try {
+    const response = password === undefined
+      ? await api.token(address, accessToken)
+      : await api.token(address, accessToken, password)
+    return mailboxSession(address, response)
+  } catch (cause) {
+    if (password === undefined && !adminHint && authorizationFailed(cause)) {
+      const adminSession = await tryAdminExchange(address)
+      if (adminSession) return adminSession
+    }
+    throw cause
+  }
 }

@@ -269,7 +269,8 @@ class MailboxAuth:
             if security["password_hash"] is not None or security["generation"] != generation:
                 raise ValueError("Invalid address token")
             return {"address": address, "elevated": elevated, "generation": generation,
-                    "kind": "public", "expires_at": None}
+                    "kind": "public", "expires_at": None,
+                    "protected": False, "protected_until": None}
         session = self.state.mailbox_session(self.token_hash(token))
         if session is None:
             raise ValueError("Invalid address token")

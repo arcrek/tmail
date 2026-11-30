@@ -447,6 +447,7 @@ describe('BulkCodeView', () => {
     expect(mocks.me).toHaveBeenCalledWith('visitor-saved')
     expect(mocks.token).not.toHaveBeenCalled()
 
+    localStorage.setItem('tmail.adminHint', '1')
     mocks.adminSession.mockResolvedValue({ csrfToken: 'csrf' })
     mocks.adminMailboxToken.mockResolvedValue({ token: 'admin-memory', accessKind: 'admin' })
     fireEvent.change(container.querySelector('#bulk-code-addresses')!, {

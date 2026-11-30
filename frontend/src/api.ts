@@ -82,6 +82,38 @@ export async function streamMessages(token: string, onUpdate: () => void, signal
 }
 
 const json = (body: unknown): Pick<RequestInit, 'body'> => ({ body: JSON.stringify(body) })
+const ADMIN_HINT_STORAGE_KEY = 'tmail.adminHint'
+const MAX_DOMAIN_PAGE_CONCURRENCY = 4
+
+function setAdminHintStorage(): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(ADMIN_HINT_STORAGE_KEY, '1')
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+}
+
+function clearAdminHintStorage(): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(ADMIN_HINT_STORAGE_KEY)
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+}
+
+type DomainsFirstPageListener = (
+  accessToken: string | undefined,
+  collection: HydraCollection<DomainResource>,
+) => void
+
+const domainsFirstPageListeners = new Set<DomainsFirstPageListener>()
+
+export function subscribeDomainsFirstPage(listener: DomainsFirstPageListener): () => void {
+  domainsFirstPageListeners.add(listener)
+  return () => {
+    domainsFirstPageListeners.delete(listener)
+  }
+}
 
 export const api = {
   site: () => request<SiteResource>('/site'),
@@ -89,23 +121,47 @@ export const api = {
     const first = await request<HydraCollection<DomainResource>>(`/domains?page=${page}`, { token: accessToken })
     if (page !== 1 || !first?.['hydra:view']?.['hydra:next']) return first
 
-    const seen = new Set<string>((first['hydra:member'] ?? []).map((d) => d.domain))
-    const all = [...(first['hydra:member'] ?? [])]
-    let current = first
-    let nextPage = page + 1
-    const total = first['hydra:totalItems'] ?? all.length
+    for (const listener of domainsFirstPageListeners) {
+      try {
+        listener(accessToken, first)
+      } catch {
+        // Listener errors must never abort pagination.
+      }
+    }
 
-    while (current?.['hydra:view']?.['hydra:next'] && all.length < total) {
-      current = await request<HydraCollection<DomainResource>>(`/domains?page=${nextPage}`, { token: accessToken })
-      const members = current?.['hydra:member'] ?? []
-      if (members.length === 0) break
-      for (const item of members) {
-        if (!seen.has(item.domain)) {
-          seen.add(item.domain)
-          all.push(item)
+    const firstMembers = first['hydra:member'] ?? []
+    const seen = new Set<string>(firstMembers.map((d) => d.domain))
+    const all = [...firstMembers]
+    const total = first['hydra:totalItems'] ?? all.length
+    const pageSize = firstMembers.length
+
+    if (pageSize > 0 && total > all.length) {
+      const lastPage = Math.ceil(total / pageSize)
+      const pageNumbers = Array.from({ length: lastPage - 1 }, (_, index) => index + 2)
+      const pages: HydraCollection<DomainResource>[] = new Array(pageNumbers.length)
+      let cursor = 0
+      const workers = Array.from(
+        { length: Math.min(MAX_DOMAIN_PAGE_CONCURRENCY, pageNumbers.length) },
+        async () => {
+          while (cursor < pageNumbers.length) {
+            const idx = cursor++
+            const pageNum = pageNumbers[idx]!
+            pages[idx] = await request<HydraCollection<DomainResource>>(`/domains?page=${pageNum}`, {
+              token: accessToken,
+            })
+          }
+        },
+      )
+      await Promise.all(workers)
+      for (const current of pages) {
+        const members = current?.['hydra:member'] ?? []
+        for (const item of members) {
+          if (!seen.has(item.domain)) {
+            seen.add(item.domain)
+            all.push(item)
+          }
         }
       }
-      nextPage += 1
     }
     return {
       ...first,
@@ -153,11 +209,34 @@ export const api = {
       request<MailboxMetadata>('/admin/api/mailboxes/password', { method: 'PUT', csrf, ...json({ address, password }) }),
     removeMailboxPassword: (address: string, csrf: string) =>
       request<MailboxMetadata>('/admin/api/mailboxes/password', { method: 'DELETE', csrf, ...json({ address }) }),
-    login: (password: string) =>
-      request<{ csrfToken: string }>('/admin/api/login', { method: 'POST', ...json({ password }) }),
-    session: () => request<{ csrfToken: string }>('/admin/api/session'),
-    logout: (csrf: string) =>
-      request<void>('/admin/api/logout', { method: 'POST', csrf }),
+    login: async (password: string) => {
+      const result = await request<{ csrfToken: string }>('/admin/api/login', { method: 'POST', ...json({ password }) })
+      setAdminHintStorage()
+      return result
+    },
+    session: async () => {
+      try {
+        const result = await request<{ csrfToken: string }>('/admin/api/session')
+        setAdminHintStorage()
+        return result
+      } catch (cause) {
+        if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) {
+          clearAdminHintStorage()
+        }
+        throw cause
+      }
+    },
+    logout: async (csrf: string) => {
+      try {
+        await request<void>('/admin/api/logout', { method: 'POST', csrf })
+        clearAdminHintStorage()
+      } catch (cause) {
+        if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) {
+          clearAdminHintStorage()
+        }
+        throw cause
+      }
+    },
     settings: () => request<AdminSettings>('/admin/api/settings'),
     updateSettings: (values: AdminSettingsUpdate, csrf: string) =>
       request<AdminSettings>('/admin/api/settings', { method: 'PUT', csrf, ...json(values) }),

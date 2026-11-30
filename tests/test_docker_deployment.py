@@ -171,3 +171,13 @@ def test_nginx_validates_host_adds_asset_security_headers_and_forwards_non_mailb
     for non_spa_path in ("/settings", "/meet", "/@", "/a@@b", "/foo/bar"):
         assert not re.search(spa_guard, non_spa_path), non_spa_path
 
+
+def test_nginx_uses_keepalive_upstream_for_rest_api_routes():
+    nginx = (ROOT / "docker/nginx.conf.template").read_text()
+
+    assert "upstream tmail_api {" in nginx
+    assert "keepalive 32;" in nginx
+    assert "keepalive_timeout 4s;" in nginx
+    assert "proxy_pass http://tmail_api;" in nginx
+    assert 'proxy_set_header Connection "";' in nginx
+

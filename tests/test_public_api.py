@@ -1107,6 +1107,69 @@ def test_domains_pagination_slices_across_pages(client):
     assert page3.json()["hydra:member"] == []
 
 
+def test_domains_warm_cache_refreshes_in_background_without_blocking(client, fake_jmap):
+    client.app.state.state_store.update_settings({"auto_sync_domains": True})
+    client.app.state.domain_cache.replace(["cached.example"])
+    client.app.state._last_auto_sync_time = time.monotonic() - 120.0
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_list_domains():
+        entered.set()
+        release.wait(2)
+        return ["cached.example", "fresh.example"]
+
+    fake_jmap.list_domains.side_effect = slow_list_domains
+
+    response = client.get("/domains")
+
+    assert response.status_code == 200
+    assert [m["domain"] for m in response.json()["hydra:member"]] == ["cached.example"]
+    assert entered.wait(1), "Background domain refresh should start asynchronously"
+
+    release.set()
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and "fresh.example" not in client.app.state.domain_cache.domains():
+        time.sleep(0.02)
+    assert "fresh.example" in client.app.state.domain_cache.domains()
+
+
+def test_messages_reads_settings_once_per_request(client, bearer, fake_jmap, monkeypatch):
+    fake_jmap.list_messages.return_value = (1, [MESSAGE])
+    real_get_settings = client.app.state.state_store.get_settings
+    calls = 0
+
+    def counting_get_settings():
+        nonlocal calls
+        calls += 1
+        return real_get_settings()
+
+    monkeypatch.setattr(client.app.state.state_store, "get_settings", counting_get_settings)
+
+    response = client.get("/messages", headers=bearer)
+
+    assert response.status_code == 200
+    assert calls == 1
+
+
+def test_background_domain_refresh_recovers_if_thread_start_fails(client, monkeypatch):
+    from src import admin_api
+
+    client.app.state.state_store.update_settings({"auto_sync_domains": True})
+    client.app.state.domain_cache.replace(["cached.example"])
+    client.app.state._last_auto_sync_time = time.monotonic() - 120.0
+
+    def fail_start(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", fail_start)
+
+    request = SimpleNamespace(app=client.app)
+    assert admin_api.schedule_background_domain_refresh(request) is False
+    assert client.app.state._auto_sync_in_flight is False
+
+
 
 
 
