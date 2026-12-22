@@ -34,13 +34,15 @@ describe('sound', () => {
       },
       connect: vi.fn(),
     })
-    const mockAudioContext = vi.fn().mockImplementation(() => ({
-      currentTime: 0,
-      state: 'running',
-      createOscillator,
-      createGain,
-      destination: {},
-    }))
+    const mockAudioContext = vi.fn().mockImplementation(function () {
+      return {
+        currentTime: 0,
+        state: 'running',
+        createOscillator,
+        createGain,
+        destination: {},
+      }
+    })
 
     vi.stubGlobal('AudioContext', mockAudioContext)
     setSoundEnabled(true)
@@ -52,13 +54,18 @@ describe('sound', () => {
 
   it('does not play chime when sound is disabled', () => {
     const createOscillator = vi.fn()
-    vi.stubGlobal('AudioContext', vi.fn().mockImplementation(() => ({
-      currentTime: 0,
-      state: 'running',
-      createOscillator,
-      createGain: vi.fn(),
-      destination: {},
-    })))
+    vi.stubGlobal(
+      'AudioContext',
+      vi.fn().mockImplementation(function () {
+        return {
+          currentTime: 0,
+          state: 'running',
+          createOscillator,
+          createGain: vi.fn(),
+          destination: {},
+        }
+      }),
+    )
 
     setSoundEnabled(false)
     playNewMailChime()

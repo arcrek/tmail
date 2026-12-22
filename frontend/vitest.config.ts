@@ -15,10 +15,7 @@ export default mergeConfig(
       exclude: [...configDefaults.exclude, 'e2e/**'],
       testTimeout: 15000,
       setupFiles: ['./src/tests/setup.ts'],
-      poolOptions: {
-        forks: { execArgv: workerExecArgv },
-        threads: { execArgv: workerExecArgv },
-      },
+      execArgv: workerExecArgv,
     },
   }),
 )
